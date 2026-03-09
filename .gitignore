@@ -1,0 +1,15 @@
+# Virtual Environment
+venv/
+
+# Model Files (Large)
+kokoro-v1.0.onnx
+voices-v1.0.bin
+kokoro*
+
+# Output Folders
+output_mp3/
+output_wav/
+
+# Documents and audio
+*.pdf
+*.wav

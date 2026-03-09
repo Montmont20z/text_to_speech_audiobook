@@ -1,0 +1,21 @@
+services:
+  tts:
+    build: .
+    image: kokoro-rocm
+    devices:
+      - /dev/kfd
+      - /dev/dri
+    group_add:
+      - video
+      - render
+    volumes:
+      # Your books and scripts
+      - ~/Desktop/code/text-to-speech:/workspace
+      # Persist MIOpen kernel tuning cache — survives container restarts
+      - ~/.cache/miopen:/root/.cache/miopen
+      # Persist HuggingFace model downloads — no re-downloading on restart
+      - ~/.cache/huggingface:/root/.cache/huggingface
+    working_dir: /workspace
+    stdin_open: true
+    tty: true
+    command: bash
