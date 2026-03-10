@@ -10,6 +10,7 @@ from kokoro import KPipeline
 # ── CONFIG ───────────────────────────────────────────────────────────────────
 PDF_PATH        = "game-engine-architecture.pdf"
 OUTPUT_DIR      = "output_wav"
+CHUNKS_DIR      = "output_wav/chunks"   # temp per-chunk WAVs
 FINAL_OUTPUT    = "Game_Engine_Architecture.m4b"
 VOICE           = "am_michael"
 SPEED           = 1.0
@@ -19,33 +20,29 @@ SAMPLE_RATE     = 24000
 # ─────────────────────────────────────────────────────────────────────────────
 
 os.makedirs(OUTPUT_DIR, exist_ok=True)
+os.makedirs(CHUNKS_DIR, exist_ok=True)
 
-# No HSA_OVERRIDE — ROCm 7.2 natively supports gfx1201 (RX 9060 XT)
 device = "cuda" if torch.cuda.is_available() else "cpu"
 print(f"Using device: {device}")
 
-# Enable experimental AMD flash attention (optional, may speed up transformer layers)
-# Uncomment if you want to test it:
-# os.environ["TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL"] = "1"
+os.environ["TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL"] = "1"
+os.environ["MIOPEN_FIND_MODE"] = "FAST"
 
 
 # ── STRUCTURE ─────────────────────────────────────────────────────────────────
 
 def get_structure(doc):
     toc = doc.get_toc()
-
     chapters = [
         (title, page)
         for level, title, page in toc
         if level == 2 and 22 <= page <= 1180
     ]
-
     bookmarks = [
         (level, title, page)
         for level, title, page in toc
         if level in (2, 3) and 22 <= page <= 1180
     ]
-
     return chapters, bookmarks
 
 
@@ -73,7 +70,6 @@ def clean_text(text):
 def chunk_by_words(text):
     words = text.split()
     chunks, current = [], []
-
     for word in words:
         current.append(word)
         if len(current) >= CHUNK_SIZE and word.endswith(('.', '!', '?')):
@@ -82,27 +78,43 @@ def chunk_by_words(text):
         elif len(current) >= MAX_CHUNK_WORDS:
             chunks.append(' '.join(current))
             current = []
-
     if current:
         chunks.append(' '.join(current))
-
     return [c for c in chunks if c.strip()]
 
 
 # ── TTS ───────────────────────────────────────────────────────────────────────
 
-def text_to_wav(pipeline, text, output_path):
+def text_to_wav(pipeline, text, output_path, chapter_slug):
     chunks = chunk_by_words(text)
     total = len(chunks)
     print(f"  → {total} chunks")
 
     all_audio = []
+
     for i, chunk in enumerate(chunks):
+        chunk_path = os.path.join(CHUNKS_DIR, f"{chapter_slug}_chunk{i:04d}.wav")
+
+        if os.path.exists(chunk_path):
+            print(f"  chunk {i+1}/{total} [cached]")
+            audio, _ = sf.read(chunk_path, dtype="float32")
+            all_audio.append(audio)
+            continue
+
         print(f"  chunk {i+1}/{total}...")
+        chunk_audio = []
         generator = pipeline(chunk, voice=VOICE, speed=SPEED)
         for _, _, audio in generator:
             if audio is not None:
-                all_audio.append(audio.cpu().numpy() if torch.is_tensor(audio) else audio)
+                chunk_audio.append(audio.cpu().numpy() if torch.is_tensor(audio) else audio)
+
+        if not chunk_audio:
+            print(f"  ✗ chunk {i+1} produced no audio, skipping")
+            continue
+
+        combined_chunk = np.concatenate(chunk_audio)
+        sf.write(chunk_path, combined_chunk, SAMPLE_RATE)
+        all_audio.append(combined_chunk)
 
     if not all_audio:
         print("  ✗ No audio generated")
@@ -112,6 +124,13 @@ def text_to_wav(pipeline, text, output_path):
     sf.write(output_path, combined, SAMPLE_RATE)
     duration = len(combined) / SAMPLE_RATE
     print(f"  ✓ Saved: {output_path} ({duration:.1f}s)")
+
+    # Clean up chunk files for this chapter
+    for i in range(total):
+        chunk_path = os.path.join(CHUNKS_DIR, f"{chapter_slug}_chunk{i:04d}.wav")
+        if os.path.exists(chunk_path):
+            os.remove(chunk_path)
+
     return duration
 
 
@@ -211,8 +230,9 @@ def main():
     for i, (title, start_page) in enumerate(chapters):
         end_page = chapters[i + 1][1] if i + 1 < len(chapters) else total_pages + 1
 
-        filename    = f"{i+1:02d}_{slugify(title)}.wav"
-        output_path = os.path.join(OUTPUT_DIR, filename)
+        chapter_slug = f"{i+1:02d}_{slugify(title)}"
+        filename     = f"{chapter_slug}.wav"
+        output_path  = os.path.join(OUTPUT_DIR, filename)
         wav_files.append(output_path)
 
         if os.path.exists(output_path):
@@ -230,7 +250,7 @@ def main():
             chapter_durations.append(0)
             continue
 
-        duration = text_to_wav(pipeline, text, output_path)
+        duration = text_to_wav(pipeline, text, output_path, chapter_slug)
         chapter_durations.append(duration)
 
     build_m4b(wav_files, chapter_durations, bookmarks, chapters, total_pages)

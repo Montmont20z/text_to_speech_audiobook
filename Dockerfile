@@ -14,4 +14,7 @@ RUN pip install --no-cache-dir \
     spacy \
     && python -m spacy download en_core_web_sm
 
+ENV MIOPEN_FIND_MODE=FAST
+ENV TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL=1
+
 WORKDIR /workspace
