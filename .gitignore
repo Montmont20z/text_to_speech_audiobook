@@ -13,3 +13,5 @@ output_wav/
 # Documents and audio
 *.pdf
 *.wav
+*.m4a
+*.m4b

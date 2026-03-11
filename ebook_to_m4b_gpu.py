@@ -6,13 +6,14 @@ import fitz
 import soundfile as sf
 import numpy as np
 from kokoro import KPipeline
+import concurrent.futures
 
 # ── CONFIG ───────────────────────────────────────────────────────────────────
 PDF_PATH        = "game-engine-architecture.pdf"
 OUTPUT_DIR      = "output_wav"
 CHUNKS_DIR      = "output_wav/chunks"   # temp per-chunk WAVs
 FINAL_OUTPUT    = "Game_Engine_Architecture.m4b"
-VOICE           = "am_michael"
+VOICE           = "af_heart"
 SPEED           = 1.0
 CHUNK_SIZE      = 600
 MAX_CHUNK_WORDS = 800
@@ -91,6 +92,8 @@ def text_to_wav(pipeline, text, output_path, chapter_slug):
     print(f"  → {total} chunks")
 
     all_audio = []
+    executor = concurrent.futures.ThreadPoolExecutor(max_workers=4)
+    write_futures = []
 
     for i, chunk in enumerate(chunks):
         chunk_path = os.path.join(CHUNKS_DIR, f"{chapter_slug}_chunk{i:04d}.wav")
@@ -113,8 +116,15 @@ def text_to_wav(pipeline, text, output_path, chapter_slug):
             continue
 
         combined_chunk = np.concatenate(chunk_audio)
-        sf.write(chunk_path, combined_chunk, SAMPLE_RATE)
         all_audio.append(combined_chunk)
+
+        # Write in background — don't block next GPU chunk
+        future = executor.submit(sf.write, chunk_path, combined_chunk, SAMPLE_RATE)
+        write_futures.append(future)
+
+    # Wait for all writes to finish before combining
+    concurrent.futures.wait(write_futures)
+    executor.shutdown(wait=False)
 
     if not all_audio:
         print("  ✗ No audio generated")
@@ -125,7 +135,6 @@ def text_to_wav(pipeline, text, output_path, chapter_slug):
     duration = len(combined) / SAMPLE_RATE
     print(f"  ✓ Saved: {output_path} ({duration:.1f}s)")
 
-    # Clean up chunk files for this chapter
     for i in range(total):
         chunk_path = os.path.join(CHUNKS_DIR, f"{chapter_slug}_chunk{i:04d}.wav")
         if os.path.exists(chunk_path):
